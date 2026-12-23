@@ -198,6 +198,9 @@ export default function App() {
   const [cardLimitInput, setCardLimitInput] = useState('');
   const [cardClosingInput, setCardClosingInput] = useState('10');
   const [cardDueInput, setCardDueInput] = useState('17');
+  const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
+  const [categoryNameInput, setCategoryNameInput] = useState('');
+  const [editingCategoryOldName, setEditingCategoryOldName] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isTrashModalOpen, setIsTrashModalOpen] = useState(false);
@@ -546,20 +549,27 @@ export default function App() {
     setIsAccountModalOpen(true);
   };
 
+  const openNewAccountModal = () => {
+    setEditingAccountOldName(null);
+    setAccountNameInput('');
+    setIsAccountModalOpen(true);
+  };
+
   const handleSaveAccount = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!accountNameInput.trim() || !editingAccountOldName) return;
+    if (!accountNameInput.trim()) return;
 
     const trimmedNew = accountNameInput.trim();
-    setAccounts(accounts.map(a => a === editingAccountOldName ? trimmedNew : a));
-    
-    // Atualizar nas transações associadas
-    setTransactions(transactions.map(t => {
-      if (t.account === editingAccountOldName) {
-        return { ...t, account: trimmedNew };
-      }
-      return t;
-    }));
+    const duplicate = accounts.some(a => a.toLowerCase() === trimmedNew.toLowerCase() && a !== editingAccountOldName);
+    if (duplicate) { alert('Já existe uma conta com esse nome.'); return; }
+
+    if (editingAccountOldName) {
+      setAccounts(accounts.map(a => a === editingAccountOldName ? trimmedNew : a));
+      // Atualizar nas transações associadas
+      setTransactions(transactions.map(t => t.account === editingAccountOldName ? { ...t, account: trimmedNew } : t));
+    } else {
+      setAccounts(prev => [...prev, trimmedNew]);
+    }
 
     setIsAccountModalOpen(false);
     setEditingAccountOldName(null);
@@ -588,6 +598,16 @@ export default function App() {
     }
   };
 
+  const openNewCardModal = () => {
+    setEditingCard(null);
+    setCardNameInput('');
+    setCardBankInput('');
+    setCardLimitInput('');
+    setCardClosingInput('10');
+    setCardDueInput('17');
+    setIsCardModalOpen(true);
+  };
+
   const openEditCardModal = (card: CreditCardAccount) => {
     setEditingCard(card);
     setCardNameInput(card.name);
@@ -600,22 +620,29 @@ export default function App() {
 
   const handleSaveCard = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingCard || !cardNameInput.trim()) return;
+    if (!cardNameInput.trim() || !cardBankInput.trim()) return;
 
     const limitVal = parseFormattedNumber(cardLimitInput);
     const closingVal = parseInt(cardClosingInput) || 10;
     const dueVal = parseInt(cardDueInput) || 17;
 
     const updatedCard: CreditCardAccount = {
-      ...editingCard,
+      ...(editingCard || { id: `card-${Date.now()}`, includeOnClosingDayRule: 'next' as const }),
       name: cardNameInput.trim(),
-      bank: cardBankInput.trim() || editingCard.bank,
+      bank: cardBankInput.trim(),
       totalLimit: limitVal,
       closingDay: closingVal,
       dueDay: dueVal
     };
 
-    setCreditCards(creditCards.map(c => c.id === updatedCard.id ? updatedCard : c));
+    if (editingCard) {
+      setCreditCards(prev => prev.map(c => c.id === updatedCard.id ? updatedCard : c));
+    } else {
+      const duplicate = creditCards.some(c => c.name.toLowerCase() === updatedCard.name.toLowerCase());
+      if (duplicate) { alert('Já existe um cartão com esse nome.'); return; }
+      setCreditCards(prev => [...prev, updatedCard]);
+      setSelectedCardView(updatedCard.id);
+    }
     setIsCardModalOpen(false);
     setEditingCard(null);
   };
@@ -623,7 +650,7 @@ export default function App() {
   // Remove o cartão do cadastro, mantendo os lançamentos no histórico.
   const handleDeleteCard = (card: CreditCardAccount) => {
     if (creditCards.length <= 1) {
-      alert('Mantenha pelo menos um cartão cadastrado. O cadastro de novos cartões não está disponível nesta tela.');
+      alert('O sistema precisa manter pelo menos um cartão cadastrado.');
       return;
     }
 
@@ -1200,7 +1227,44 @@ export default function App() {
   };
 
   const openEditCategoryModal = (catName: string) => {
-    setCategories(categories.map(c => c === catName ? catName : c));
+    setEditingCategoryOldName(catName);
+    setCategoryNameInput(catName);
+    setIsCategoryModalOpen(true);
+  };
+
+  const openNewCategoryModal = () => {
+    setEditingCategoryOldName(null);
+    setCategoryNameInput('');
+    setIsCategoryModalOpen(true);
+  };
+
+  const handleSaveCategory = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = categoryNameInput.trim();
+    if (!name) return;
+    if (categories.some(c => c.toLowerCase() === name.toLowerCase() && c !== editingCategoryOldName)) {
+      alert('Essa categoria já está cadastrada.');
+      return;
+    }
+    if (editingCategoryOldName) {
+      const oldName = editingCategoryOldName;
+      setCategories(prev => prev.map(c => c === oldName ? name : c));
+      setTransactions(prev => prev.map(t => ({
+        ...t,
+        category: t.category === oldName ? name : t.category,
+        recurrenceTemplate: t.recurrenceTemplate ? { ...t.recurrenceTemplate, category: t.recurrenceTemplate.category === oldName ? name : t.recurrenceTemplate.category } : t.recurrenceTemplate,
+        recurrenceOverrides: t.recurrenceOverrides?.map(item => ({ ...item, category: item.category === oldName ? name : item.category }))
+      })));
+      if (category === oldName) setCategory(name);
+      if (editCategory === oldName) setEditCategory(name);
+    } else {
+      setCategories(prev => [...prev, name]);
+      setCategory(name);
+      setEditCategory(name);
+    }
+    setIsCategoryModalOpen(false);
+    setCategoryNameInput('');
+    setEditingCategoryOldName(null);
   };
 
   // Exclui a categoria e preserva os lançamentos, reclassificando-os como "Outros".
@@ -2226,7 +2290,10 @@ export default function App() {
           {/* DEMAIS MÓDULOS */}
           {currentModule === 'accounts' && (
             <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs space-y-4">
-              <h3 className="text-base font-bold text-slate-900">Contas Bancárias e Carteiras Cadastradas</h3>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <h3 className="text-base font-bold text-slate-900">Contas Bancárias e Carteiras Cadastradas</h3>
+                <button onClick={openNewAccountModal} className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer"><PlusCircle className="w-4 h-4" /> Incluir conta</button>
+              </div>
               <p className="text-xs text-slate-500">Acompanhe e gerencie as contas utilizadas para movimentação financeira e liquidação de pagamentos.</p>
               
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
@@ -2259,8 +2326,10 @@ export default function App() {
             </div>
           )}
 
-          {currentModule === 'cards' && creditCards.length > 0 && activeCard && activeCardLimit && (
+          {currentModule === 'cards' && (
             <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs space-y-6">
+              <div className="flex justify-end"><button onClick={openNewCardModal} className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer"><PlusCircle className="w-4 h-4" /> Incluir cartão</button></div>
+              {!activeCard || !activeCardLimit ? <p className="text-sm text-slate-500 py-8 text-center">Nenhum cartão cadastrado. Utilize “Incluir cartão” para começar.</p> : (<> 
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
                   <h3 className="text-base font-bold text-slate-900">Gerenciamento de Cartões de Crédito — {monthName}</h3>
@@ -2313,6 +2382,7 @@ export default function App() {
                   <h4 className="text-xl font-bold text-emerald-600 mt-1">{formatCurrency(activeCardLimit.available)}</h4>
                 </div>
               </div>
+              </>)}
             </div>
           )}
 
@@ -2498,10 +2568,12 @@ export default function App() {
               </section>
               
               <div className="border-t border-slate-100 pt-4 space-y-3">
-                <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Tag className="w-4 h-4 text-indigo-600" />
-                  Gerenciar e Editar Categorias Financeiras
-                </h4>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Tag className="w-4 h-4 text-indigo-600" /> Gerenciar Categorias Financeiras
+                  </h4>
+                  <button onClick={openNewCategoryModal} className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer"><PlusCircle className="w-4 h-4" /> Incluir categoria</button>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
                   {categories.map(cat => (
                     <div key={cat} className="flex justify-between items-center bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs">
@@ -2537,7 +2609,7 @@ export default function App() {
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-xl shadow-xl max-w-sm w-full p-6 space-y-4 relative border border-slate-200">
             <div className="flex justify-between items-center border-b pb-3 border-slate-100">
-              <h3 className="text-base font-bold text-slate-900">Editar Conta Bancária</h3>
+              <h3 className="text-base font-bold text-slate-900">{editingAccountOldName ? 'Editar Conta Bancária' : 'Incluir Conta Bancária'}</h3>
               <button onClick={() => setIsAccountModalOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
@@ -2574,11 +2646,11 @@ export default function App() {
       )}
 
       {/* MODAL DE EDIÇÃO DE CARTÃO DE CRÉDITO */}
-      {isCardModalOpen && editingCard && (
+      {isCardModalOpen && (
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4 relative border border-slate-200">
             <div className="flex justify-between items-center border-b pb-3 border-slate-100">
-              <h3 className="text-base font-bold text-slate-900">Editar Cartão de Crédito</h3>
+              <h3 className="text-base font-bold text-slate-900">{editingCard ? 'Editar Cartão de Crédito' : 'Incluir Cartão de Crédito'}</h3>
               <button onClick={() => setIsCardModalOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
@@ -2655,6 +2727,22 @@ export default function App() {
                   Salvar Cartão
                 </button>
               </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE INCLUSÃO DE CATEGORIA */}
+      {isCategoryModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-xl shadow-xl max-w-sm w-full p-6 space-y-4 border border-slate-200">
+            <div className="flex justify-between items-center border-b pb-3 border-slate-100">
+              <h3 className="text-base font-bold text-slate-900">{editingCategoryOldName ? 'Editar Categoria Financeira' : 'Incluir Categoria Financeira'}</h3>
+              <button onClick={() => setIsCategoryModalOpen(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleSaveCategory} className="space-y-4">
+              <div><label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Nome da categoria</label><input autoFocus required value={categoryNameInput} onChange={e => setCategoryNameInput(e.target.value)} placeholder="Ex.: Educação" className="w-full border border-slate-300 rounded-lg p-2.5 text-sm" /></div>
+              <div className="flex justify-end gap-2"><button type="button" onClick={() => setIsCategoryModalOpen(false)} className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg">Cancelar</button><button type="submit" className="px-4 py-2 text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg">{editingCategoryOldName ? 'Salvar alterações' : 'Incluir categoria'}</button></div>
             </form>
           </div>
         </div>
