@@ -253,6 +253,87 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedCardView, setSelectedCardView] = useState<string>(creditCards[0]?.id || '');
 
+  const BACKUP_STORAGE_KEYS = [
+    '@controle_financeiro_transactions',
+    '@controle_financeiro_invoice_payments',
+    '@controle_financeiro_categories',
+    '@controle_financeiro_accounts',
+    '@controle_financeiro_credit_cards',
+    '@controle_financeiro_budgets'
+  ];
+
+  const exportSystemBackup = () => {
+    try {
+      const storage: Record<string, unknown> = {};
+      BACKUP_STORAGE_KEYS.forEach((key) => {
+        const value = localStorage.getItem(key);
+        if (value !== null) storage[key] = JSON.parse(value);
+      });
+
+      const backup = {
+        application: 'Controle & Gestão Financeira',
+        backupVersion: 1,
+        createdAt: new Date().toISOString(),
+        storage
+      };
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const date = new Date().toISOString().slice(0, 10);
+      link.href = url;
+      link.download = `backup-controle-financeiro-${date}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      alert('Backup gerado. Salve o arquivo em um local seguro, fora do navegador.');
+    } catch (error) {
+      console.error('Erro ao gerar backup:', error);
+      alert('Não foi possível gerar o backup. Verifique os dados e tente novamente.');
+    }
+  };
+
+  const importSystemBackup = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const backup = JSON.parse(await file.text());
+      if (
+        backup?.application !== 'Controle & Gestão Financeira' ||
+        backup?.backupVersion !== 1 ||
+        !backup?.storage || typeof backup.storage !== 'object' || Array.isArray(backup.storage)
+      ) {
+        throw new Error('Formato de backup inválido.');
+      }
+
+      const allowedKeys = new Set(BACKUP_STORAGE_KEYS);
+      const entries = Object.entries(backup.storage).filter(([key]) => allowedKeys.has(key));
+      if (entries.length === 0) throw new Error('O arquivo não contém dados reconhecidos.');
+
+      const confirmed = window.confirm(
+        `Restaurar o backup de ${backup.createdAt ? new Date(backup.createdAt).toLocaleString('pt-BR') : 'data não informada'}?\n\nOs dados atuais destes módulos serão substituídos pelos dados do arquivo. Esta ação não pode ser desfeita.`
+      );
+      if (!confirmed) {
+        event.target.value = '';
+        return;
+      }
+
+      // Valida os valores antes de gravar qualquer item.
+      for (const [key, value] of entries) {
+        if (value === undefined) throw new Error(`Dado inválido no backup: ${key}`);
+        JSON.stringify(value);
+      }
+      entries.forEach(([key, value]) => localStorage.setItem(key, JSON.stringify(value)));
+      alert('Backup restaurado. O sistema será recarregado para aplicar os dados.');
+      window.location.reload();
+    } catch (error) {
+      console.error('Erro ao restaurar backup:', error);
+      alert('Não foi possível restaurar. Selecione um arquivo de backup válido deste sistema.');
+      event.target.value = '';
+    }
+  };
+
   const formatCurrency = (val: number): string => {
     return val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   };
@@ -485,6 +566,28 @@ export default function App() {
     setAccountNameInput('');
   };
 
+  // Exclui uma conta sem apagar o histórico financeiro já registrado.
+  const handleDeleteAccount = (accountName: string) => {
+    if (accounts.length <= 1) {
+      alert('O sistema precisa manter pelo menos uma conta cadastrada.');
+      return;
+    }
+
+    const linkedTransactions = transactions.filter(t => t.account === accountName).length;
+    const confirmed = window.confirm(
+      `Deseja realmente excluir a conta "${accountName}"?\n\n` +
+      `${linkedTransactions} lançamento(s) continuarão preservados no histórico, com o nome da conta original.`
+    );
+    if (!confirmed) return;
+
+    setAccounts(prev => prev.filter(a => a !== accountName));
+    if (editingAccountOldName === accountName) {
+      setIsAccountModalOpen(false);
+      setEditingAccountOldName(null);
+      setAccountNameInput('');
+    }
+  };
+
   const openEditCardModal = (card: CreditCardAccount) => {
     setEditingCard(card);
     setCardNameInput(card.name);
@@ -513,6 +616,31 @@ export default function App() {
     };
 
     setCreditCards(creditCards.map(c => c.id === updatedCard.id ? updatedCard : c));
+    setIsCardModalOpen(false);
+    setEditingCard(null);
+  };
+
+  // Remove o cartão do cadastro, mantendo os lançamentos no histórico.
+  const handleDeleteCard = (card: CreditCardAccount) => {
+    if (creditCards.length <= 1) {
+      alert('Mantenha pelo menos um cartão cadastrado. O cadastro de novos cartões não está disponível nesta tela.');
+      return;
+    }
+
+    const linkedTransactions = transactions.filter(t => t.creditCardId === card.id).length;
+    const linkedPayments = invoicePayments.filter(p => p.cardId === card.id).length;
+    const confirmed = window.confirm(
+      `Deseja realmente excluir o cartão "${card.name}"?\n\n` +
+      `${linkedTransactions} lançamento(s) e ${linkedPayments} pagamento(s) de fatura relacionados serão mantidos no histórico financeiro. ` +
+      `Os lançamentos deixarão de aparecer no painel deste cartão.`
+    );
+    if (!confirmed) return;
+
+    setCreditCards(prev => prev.filter(c => c.id !== card.id));
+    setSelectedCardView(prev => prev === card.id
+      ? (creditCards.find(c => c.id !== card.id)?.id || '')
+      : prev
+    );
     setIsCardModalOpen(false);
     setEditingCard(null);
   };
@@ -1073,6 +1201,39 @@ export default function App() {
 
   const openEditCategoryModal = (catName: string) => {
     setCategories(categories.map(c => c === catName ? catName : c));
+  };
+
+  // Exclui a categoria e preserva os lançamentos, reclassificando-os como "Outros".
+  const handleDeleteCategory = (categoryName: string) => {
+    const linkedTransactions = transactions.filter(t => t.category === categoryName).length;
+    const fallbackCategory = categoryName === 'Outros' ? 'Sem categoria' : 'Outros';
+    const confirmed = window.confirm(
+      `Deseja realmente excluir a categoria "${categoryName}"?\n\n` +
+      `${linkedTransactions} lançamento(s) serão preservados e reclassificados como "${fallbackCategory}".`
+    );
+    if (!confirmed) return;
+
+    setCategories(prev => {
+      const remaining = prev.filter(c => c !== categoryName);
+      return remaining.includes(fallbackCategory) ? remaining : [...remaining, fallbackCategory];
+    });
+    setTransactions(prev => prev.map(t => {
+      if (t.category !== categoryName && t.recurrenceTemplate?.category !== categoryName &&
+          !(t.recurrenceOverrides || []).some(item => item.category === categoryName)) return t;
+
+      return {
+        ...t,
+        category: t.category === categoryName ? fallbackCategory : t.category,
+        recurrenceTemplate: t.recurrenceTemplate
+          ? { ...t.recurrenceTemplate, category: t.recurrenceTemplate.category === categoryName ? fallbackCategory : t.recurrenceTemplate.category }
+          : t.recurrenceTemplate,
+        recurrenceOverrides: t.recurrenceOverrides?.map(item => ({
+          ...item,
+          category: item.category === categoryName ? fallbackCategory : item.category
+        }))
+      };
+    }));
+    if (editCategory === categoryName) setEditCategory(fallbackCategory);
   };
 
   const toggleStatus = (id: string) => {
@@ -2083,6 +2244,13 @@ export default function App() {
                       >
                         <Edit3 className="w-4 h-4" />
                       </button>
+                      <button
+                        onClick={() => handleDeleteAccount(acc)}
+                        className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                        title="Excluir Conta"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                       <Building2 className="w-5 h-5 text-indigo-600" />
                     </div>
                   </div>
@@ -2116,6 +2284,13 @@ export default function App() {
                   >
                     <Edit3 className="w-4 h-4" />
                     <span>Editar Cartão</span>
+                  </button>
+                  <button
+                    onClick={() => handleDeleteCard(activeCard)}
+                    className="flex items-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3.5 py-2 rounded-lg font-medium text-xs transition cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Excluir Cartão</span>
                   </button>
                 </div>
               </div>
@@ -2288,6 +2463,39 @@ export default function App() {
           {currentModule === 'settings' && (
             <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs space-y-6">
               <h3 className="text-base font-bold text-slate-900">Configurações do Sistema e Usuários</h3>
+
+              <section className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Save className="w-5 h-5 text-indigo-600" />
+                  <h4 className="text-sm font-bold text-slate-900">Backup e restauração dos dados</h4>
+                </div>
+                <p className="text-xs text-slate-600">
+                  Baixe uma cópia dos lançamentos, contas, cartões, categorias, pagamentos de faturas e orçamentos.
+                  Guarde o arquivo em outro local, como Google Drive, OneDrive ou pendrive. Se limpar os dados do navegador,
+                  use a opção de restauração para recuperar as informações.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={exportSystemBackup}
+                    className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" /> Baixar backup completo
+                  </button>
+                  <label className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                    <RotateCcw className="w-4 h-4" /> Restaurar backup
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={importSystemBackup}
+                    />
+                  </label>
+                </div>
+                <p className="text-[11px] text-amber-700">
+                  Importante: o backup é um arquivo externo. Faça novos downloads periodicamente e sempre após lançamentos importantes.
+                </p>
+              </section>
               
               <div className="border-t border-slate-100 pt-4 space-y-3">
                 <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -2298,13 +2506,22 @@ export default function App() {
                   {categories.map(cat => (
                     <div key={cat} className="flex justify-between items-center bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs">
                       <span className="font-semibold text-slate-800">{cat}</span>
-                      <button
-                        onClick={() => openEditCategoryModal(cat)}
-                        className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition cursor-pointer"
-                        title="Editar Categoria"
-                      >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => openEditCategoryModal(cat)}
+                          className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition cursor-pointer"
+                          title="Editar Categoria"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteCategory(cat)}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                          title="Excluir Categoria"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
